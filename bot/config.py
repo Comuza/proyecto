@@ -13,6 +13,7 @@ class ConfigurationError(RuntimeError):
 WELCOME_CHANNEL_ID = 1532953323890675804
 LEAVE_CHANNEL_ID = 1532953418929537195
 LOGS_CHANNEL_ID = 1533257301526319175
+MUTE_ROLE_ID = 1534947710329815234
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,7 @@ class Settings:
     welcome_channel_id: int = WELCOME_CHANNEL_ID
     leave_channel_id: int = LEAVE_CHANNEL_ID
     logs_channel_id: int = LOGS_CHANNEL_ID
+    mute_role_id: int = MUTE_ROLE_ID
     reconnect_initial_delay: float = 5.0
     reconnect_max_delay: float = 60.0
 
@@ -54,6 +56,7 @@ class Settings:
                 "LOGS_CHANNEL_ID",
                 LOGS_CHANNEL_ID,
             ),
+            mute_role_id=_read_channel_id("MUTE_ROLE_ID", MUTE_ROLE_ID),
         )
 
 

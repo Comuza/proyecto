@@ -87,7 +87,14 @@ class Information(commands.Cog):
         )
         embed.add_field(
             name="Administración",
-            value="`/embed` — publica un embed personalizado. Solo administradores.",
+            value=(
+                "`/embed` — publica un embed personalizado.\n"
+                "`/warn` — registra una advertencia.\n"
+                "`/kick` — expulsa a un usuario.\n"
+                "`/ban` y `/unban` — gestionan baneos.\n"
+                "`/mute` y `/unmute` — gestionan el rol mute.\n"
+                "`/clear` — elimina mensajes."
+            ),
             inline=False,
         )
         embed.add_field(

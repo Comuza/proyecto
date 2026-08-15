@@ -35,6 +35,7 @@ Los canales de Welcome, Leave y Logs se configuran por defecto en
 - `WELCOME_CHANNEL_ID`: `1532953323890675804`
 - `LEAVE_CHANNEL_ID`: `1532953418929537195`
 - `LOGS_CHANNEL_ID`: `1533257301526319175`
+- `MUTE_ROLE_ID`: `1534947710329815234`
 
 Para recibir entradas, salidas, baneos y eventos completos de mensajes,
 habilita en Discord Developer Portal los intents privilegiados **Server Members
@@ -45,6 +46,17 @@ moderadores, **View Audit Log**.
 Los warns no tienen un evento nativo de Discord. El Cog expone `log_warn()` para
 que el futuro módulo de moderación registre los warns en el mismo formato que
 los bans, kicks y mutes.
+
+## Moderación
+
+El módulo `bot/cogs/moderation.py` contiene `/warn`, `/kick`, `/ban`, `/unban`,
+`/mute`, `/unmute` y `/clear`. Cada acción valida permisos, jerarquía de roles,
+razón obligatoria cuando corresponde y publica un embed de auditoría en
+`LOGS_CHANNEL_ID`.
+
+El rol indicado por `MUTE_ROLE_ID` debe existir y estar por debajo del rol más
+alto del bot. El bot también necesita los permisos de Discord correspondientes
+para expulsar, banear, gestionar roles y borrar mensajes.
 
 ## Variables de entorno
 
