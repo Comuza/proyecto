@@ -1,0 +1,507 @@
+"""Sistemas públicos de bienvenida, salida y auditoría del servidor."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from functools import wraps
+from typing import Any, ParamSpec, TypeVar
+
+import discord
+from discord.ext import commands
+
+from bot.config import Settings
+
+logger = logging.getLogger("discord_bot.cogs.events")
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+WELCOME_COLOR = discord.Colour.from_rgb(46, 204, 113)
+LEAVE_COLOR = discord.Colour.from_rgb(241, 196, 15)
+LOG_COLOR = discord.Colour.from_rgb(52, 152, 219)
+MODERATION_COLOR = discord.Colour.from_rgb(231, 76, 60)
+
+
+def safe_listener(
+    function: Callable[..., Awaitable[R]],
+) -> Callable[..., Awaitable[R | None]]:
+    """Evita que un fallo de un evento cierre o interrumpa el bot."""
+
+    @wraps(function)
+    async def wrapped(self: Any, *args: P.args, **kwargs: P.kwargs) -> R | None:
+        try:
+            return await function(self, *args, **kwargs)
+        except Exception:
+            logger.exception("Error no controlado en el evento %s.", function.__name__)
+            return None
+
+    return wrapped
+
+
+class ServerEvents(commands.Cog):
+    """Eventos de servidor con mensajes públicos y embeds consistentes."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.settings: Settings = bot.settings
+
+    def _footer_name(self) -> str:
+        return self.bot.user.name if self.bot.user is not None else "Bot de Discord"
+
+    def _embed(
+        self,
+        title: str,
+        *,
+        description: str | None = None,
+        color: discord.Colour = LOG_COLOR,
+    ) -> discord.Embed:
+        embed = discord.Embed(
+            title=title,
+            description=description,
+            colour=color,
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.set_footer(text=self._footer_name())
+        return embed
+
+    async def _get_channel(self, channel_id: int) -> discord.abc.Messageable | None:
+        channel = self.bot.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except (discord.Forbidden, discord.HTTPException, discord.NotFound):
+                logger.exception("No se pudo obtener el canal configurado %s.", channel_id)
+                return None
+
+        if not isinstance(channel, discord.abc.Messageable):
+            logger.error("El ID %s no corresponde a un canal de mensajes.", channel_id)
+            return None
+        return channel
+
+    async def _send_public(
+        self,
+        channel_id: int,
+        embed: discord.Embed,
+    ) -> None:
+        channel = await self._get_channel(channel_id)
+        if channel is None:
+            return
+        try:
+            await channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException):
+            logger.exception("No se pudo enviar un embed al canal %s.", channel_id)
+
+    async def _send_log(
+        self,
+        title: str,
+        *,
+        description: str | None = None,
+        color: discord.Colour = LOG_COLOR,
+        fields: list[tuple[str, str, bool]] | None = None,
+    ) -> None:
+        embed = self._embed(title, description=description, color=color)
+        for name, value, inline in fields or []:
+            embed.add_field(name=name, value=value[:1024], inline=inline)
+        await self._send_public(self.settings.logs_channel_id, embed)
+
+    @staticmethod
+    def _short_text(value: str | None, fallback: str, limit: int = 1024) -> str:
+        text = (value or "").strip()
+        if not text:
+            return fallback
+        if len(text) > limit:
+            return f"{text[: limit - 3]}..."
+        return text
+
+    @staticmethod
+    def _is_recent(entry: discord.AuditLogEntry, seconds: int = 20) -> bool:
+        return discord.utils.utcnow() - entry.created_at <= timedelta(seconds=seconds)
+
+    async def _recent_audit_entry(
+        self,
+        guild: discord.Guild,
+        action: discord.AuditLogAction,
+        target_id: int,
+    ) -> discord.AuditLogEntry | None:
+        bot_member = guild.me
+        if bot_member is not None and not bot_member.guild_permissions.view_audit_log:
+            return None
+
+        try:
+            async for entry in guild.audit_logs(limit=10, action=action):
+                if getattr(entry.target, "id", None) == target_id and self._is_recent(entry):
+                    return entry
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning(
+                "No se pudo consultar el registro de auditoría de %s.",
+                guild.id,
+            )
+        return None
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_member_join(self, member: discord.Member) -> None:
+        current_members = member.guild.member_count or 0
+        embed = self._embed(
+            "Bienvenido al servidor",
+            description=f"Te damos la bienvenida, {member.mention}.",
+            color=WELCOME_COLOR,
+        )
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="Nombre", value=member.display_name, inline=True)
+        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
+        embed.add_field(
+            name="Fecha de entrada",
+            value=discord.utils.format_dt(discord.utils.utcnow(), style="F"),
+            inline=False,
+        )
+        embed.add_field(
+            name="Miembros actuales",
+            value=f"{current_members:,}",
+            inline=True,
+        )
+        await self._send_public(self.settings.welcome_channel_id, embed)
+        await self._send_log(
+            "Usuario incorporado",
+            fields=[
+                ("Usuario", member.mention, True),
+                ("Nombre", member.display_name, True),
+                ("ID", f"`{member.id}`", True),
+                ("Miembros actuales", f"{current_members:,}", True),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_member_remove(self, member: discord.Member) -> None:
+        remaining_members = max((member.guild.member_count or 1) - 1, 0)
+        embed = self._embed(
+            "Un miembro ha salido",
+            description=f"{member.display_name} ya no forma parte del servidor.",
+            color=LEAVE_COLOR,
+        )
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="Nombre", value=member.display_name, inline=True)
+        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
+        embed.add_field(
+            name="Miembros restantes",
+            value=f"{remaining_members:,}",
+            inline=True,
+        )
+        await self._send_public(self.settings.leave_channel_id, embed)
+        await self._send_log(
+            "Usuario salió del servidor",
+            fields=[
+                ("Nombre", member.display_name, True),
+                ("ID", f"`{member.id}`", True),
+                ("Miembros restantes", f"{remaining_members:,}", True),
+            ],
+        )
+
+        # Un kick también emite on_member_remove. Se consulta la auditoría
+        # para diferenciarlo de una salida voluntaria.
+        await asyncio.sleep(1)
+        entry = await self._recent_audit_entry(
+            member.guild,
+            discord.AuditLogAction.kick,
+            member.id,
+        )
+        if entry is not None:
+            await self._send_log(
+                "Usuario expulsado",
+                color=MODERATION_COLOR,
+                fields=[
+                    ("Usuario", member.display_name, True),
+                    ("ID", f"`{member.id}`", True),
+                    (
+                        "Moderador",
+                        getattr(entry.user, "mention", str(entry.user)),
+                        True,
+                    ),
+                    ("Motivo", self._short_text(entry.reason, "Sin motivo indicado")),
+                ],
+            )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_message_delete(self, message: discord.Message) -> None:
+        if message.author.bot or message.guild is None:
+            return
+        await self._send_log(
+            "Mensaje eliminado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Autor", message.author.mention, True),
+                ("Canal", message.channel.mention, True),
+                ("ID del mensaje", f"`{message.id}`", True),
+                (
+                    "Contenido",
+                    self._short_text(
+                        message.content,
+                        "Contenido no disponible o eliminado de la caché.",
+                    ),
+                    False,
+                ),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_raw_message_delete(
+        self,
+        payload: discord.RawMessageDeleteEvent,
+    ) -> None:
+        # El evento normal cubre mensajes en caché. Este cubre eliminaciones
+        # fuera de caché y evita duplicar el registro.
+        if payload.cached_message is not None or payload.guild_id is None:
+            return
+        await self._send_log(
+            "Mensaje eliminado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Canal", f"<#{payload.channel_id}>", True),
+                ("ID del mensaje", f"`{payload.message_id}`", True),
+                ("Contenido", "No disponible: el mensaje no estaba en caché.", False),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_message_edit(
+        self,
+        before: discord.Message,
+        after: discord.Message,
+    ) -> None:
+        if before.author.bot or before.guild is None or before.content == after.content:
+            return
+        await self._send_log(
+            "Mensaje editado",
+            fields=[
+                ("Autor", before.author.mention, True),
+                ("Canal", before.channel.mention, True),
+                ("ID del mensaje", f"`{before.id}`", True),
+                (
+                    "Antes",
+                    self._short_text(before.content, "Contenido no disponible."),
+                    False,
+                ),
+                (
+                    "Después",
+                    self._short_text(after.content, "Contenido no disponible."),
+                    False,
+                ),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
+        entry = await self._recent_audit_entry(
+            guild,
+            discord.AuditLogAction.ban,
+            user.id,
+        )
+        await self._send_log(
+            "Usuario baneado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Usuario", getattr(user, "mention", user.name), True),
+                ("ID", f"`{user.id}`", True),
+                (
+                    "Moderador",
+                    (
+                        getattr(entry.user, "mention", str(entry.user))
+                        if entry is not None
+                        else "No disponible"
+                    ),
+                    True,
+                ),
+                (
+                    "Motivo",
+                    self._short_text(
+                        entry.reason if entry is not None else None,
+                        "Sin motivo indicado",
+                    ),
+                    False,
+                ),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_member_update(
+        self,
+        before: discord.Member,
+        after: discord.Member,
+    ) -> None:
+        before_timeout = getattr(before, "communication_disabled_until", None)
+        after_timeout = getattr(after, "communication_disabled_until", None)
+        if before_timeout == after_timeout:
+            return
+
+        title = "Mute aplicado" if after_timeout is not None else "Mute retirado"
+        timeout_text = (
+            discord.utils.format_dt(after_timeout, style="F")
+            if after_timeout is not None
+            else "El timeout fue retirado."
+        )
+        await self._send_log(
+            title,
+            color=MODERATION_COLOR,
+            fields=[
+                ("Usuario", after.mention, True),
+                ("ID", f"`{after.id}`", True),
+                ("Válido hasta", timeout_text, False),
+            ],
+        )
+
+    async def log_warn(
+        self,
+        member: discord.Member,
+        moderator: discord.Member | discord.User,
+        reason: str,
+    ) -> None:
+        """Registra un warn para futuros comandos o módulos de moderación."""
+
+        await self._send_log(
+            "Warn aplicado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Usuario", member.mention, True),
+                ("ID", f"`{member.id}`", True),
+                ("Moderador", moderator.mention, True),
+                ("Motivo", self._short_text(reason, "Sin motivo indicado"), False),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_update(
+        self,
+        before: discord.Guild,
+        after: discord.Guild,
+    ) -> None:
+        changes: list[str] = []
+        if before.name != after.name:
+            changes.append(f"Nombre: `{before.name}` → `{after.name}`")
+        if before.verification_level != after.verification_level:
+            changes.append(
+                "Verificación: "
+                f"`{before.verification_level.name}` → `{after.verification_level.name}`"
+            )
+        if before.icon != after.icon:
+            changes.append("Icono del servidor actualizado.")
+        if before.banner != after.banner:
+            changes.append("Banner del servidor actualizado.")
+        if before.description != after.description:
+            changes.append("Descripción del servidor actualizada.")
+        if not changes:
+            return
+        await self._send_log(
+            "Cambios importantes del servidor",
+            fields=[("Cambios", "\n".join(changes), False)],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        await self._send_log(
+            "Canal creado",
+            fields=[
+                ("Canal", channel.mention, True),
+                ("Nombre", channel.name, True),
+                ("Tipo", str(channel.type).replace("_", " ").title(), True),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        await self._send_log(
+            "Canal eliminado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Nombre", channel.name, True),
+                ("ID", f"`{channel.id}`", True),
+                ("Tipo", str(channel.type).replace("_", " ").title(), True),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_channel_update(
+        self,
+        before: discord.abc.GuildChannel,
+        after: discord.abc.GuildChannel,
+    ) -> None:
+        changes: list[str] = []
+        if before.name != after.name:
+            changes.append(f"Nombre: `{before.name}` → `{after.name}`")
+        if before.category_id != after.category_id:
+            changes.append("Categoría actualizada.")
+        if not changes:
+            return
+        await self._send_log(
+            "Canal actualizado",
+            fields=[
+                ("Canal", after.mention, True),
+                ("Cambios", "\n".join(changes), False),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_role_create(self, role: discord.Role) -> None:
+        await self._send_log(
+            "Rol creado",
+            fields=[
+                ("Rol", role.mention, True),
+                ("Nombre", role.name, True),
+                ("ID", f"`{role.id}`", True),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_role_delete(self, role: discord.Role) -> None:
+        await self._send_log(
+            "Rol eliminado",
+            color=MODERATION_COLOR,
+            fields=[
+                ("Nombre", role.name, True),
+                ("ID", f"`{role.id}`", True),
+            ],
+        )
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_guild_role_update(
+        self,
+        before: discord.Role,
+        after: discord.Role,
+    ) -> None:
+        changes: list[str] = []
+        if before.name != after.name:
+            changes.append(f"Nombre: `{before.name}` → `{after.name}`")
+        if before.permissions != after.permissions:
+            changes.append("Permisos del rol actualizados.")
+        if before.colour != after.colour:
+            changes.append("Color del rol actualizado.")
+        if not changes:
+            return
+        await self._send_log(
+            "Rol actualizado",
+            fields=[
+                ("Rol", after.mention, True),
+                ("Cambios", "\n".join(changes), False),
+            ],
+        )
+
+
+async def setup(bot: commands.Bot) -> None:
+    """Punto de entrada para la carga automática del Cog."""
+
+    await bot.add_cog(ServerEvents(bot))

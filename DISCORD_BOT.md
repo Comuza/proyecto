@@ -15,6 +15,7 @@ bot/
 └── cogs/
     ├── __init__.py
     ├── embed.py         # Comando administrativo /embed
+    ├── events.py        # Welcome, Leave y auditoría pública
     ├── health.py        # Comando slash /ping de comprobación
     └── information.py   # Comandos de ayuda e información
 ```
@@ -25,6 +26,25 @@ de `bot/cogs/`. Se cargará automáticamente sin modificar el núcleo.
 Las funciones compartidas para crear y validar embeds viven en
 `bot/utils/embeds.py`, para poder reutilizarlas en anuncios, bienvenidas y
 logs.
+
+## Canales de eventos
+
+Los canales de Welcome, Leave y Logs se configuran por defecto en
+`bot/config.py` y pueden sobrescribirse con variables de entorno:
+
+- `WELCOME_CHANNEL_ID`: `1532953323890675804`
+- `LEAVE_CHANNEL_ID`: `1532953418929537195`
+- `LOGS_CHANNEL_ID`: `1533257301526319175`
+
+Para recibir entradas, salidas, baneos y eventos completos de mensajes,
+habilita en Discord Developer Portal los intents privilegiados **Server Members
+Intent** y **Message Content Intent**. El bot también necesita permisos para
+ver y enviar mensajes en los tres canales y, si se quieren identificar kicks y
+moderadores, **View Audit Log**.
+
+Los warns no tienen un evento nativo de Discord. El Cog expone `log_warn()` para
+que el futuro módulo de moderación registre los warns en el mismo formato que
+los bans, kicks y mutes.
 
 ## Variables de entorno
 

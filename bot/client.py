@@ -22,6 +22,11 @@ class DiscordBot(commands.Bot):
         # `default()` habilita únicamente intents no privilegiados necesarios
         # para el estado básico de servidores y evita advertencias del Gateway.
         intents = discord.Intents.default()
+        # Necesarios para Welcome/Leave, baneos y contenido de mensajes
+        # editados/eliminados. Deben estar habilitados también en Discord
+        # Developer Portal para el bot.
+        intents.members = True
+        intents.message_content = True
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
