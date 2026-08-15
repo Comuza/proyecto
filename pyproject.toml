@@ -1,0 +1,8 @@
+[project]
+name = "professional-discord-bot"
+version = "0.1.0"
+description = "Base profesional para un bot de Discord con discord.py"
+requires-python = ">=3.12"
+dependencies = [
+    "discord.py==2.7.1",
+]
