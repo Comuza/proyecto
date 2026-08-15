@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
-from collections.abc import Awaitable, Callable
-from types import ModuleType
 from typing import Any
 
 import discord
@@ -16,12 +14,6 @@ from discord.ext import commands
 from bot.config import Settings
 
 logger = logging.getLogger("discord_bot.client")
-
-ErrorHandler = Callable[
-    [discord.Interaction[Any], app_commands.AppCommandError],
-    Awaitable[None],
-]
-
 
 class DiscordBot(commands.Bot):
     """Bot con intents mínimos, comandos slash y reconexión gestionada."""
@@ -132,15 +124,29 @@ class DiscordBot(commands.Bot):
             error,
             exc_info=error,
         )
-        message = (
-            "Ocurrió un error al ejecutar este comando. "
-            "El equipo ya fue notificado."
+        if isinstance(error, app_commands.errors.MissingPermissions):
+            message = "No tienes los permisos necesarios para usar este comando."
+        elif isinstance(error, app_commands.errors.NoPrivateMessage):
+            message = "Este comando solo puede utilizarse dentro de un servidor."
+        elif isinstance(error, app_commands.errors.CheckFailure):
+            message = "No cumples las condiciones necesarias para usar este comando."
+        else:
+            message = (
+                "Ocurrió un error al ejecutar este comando. "
+                "El equipo ya fue notificado."
+            )
+        embed = discord.Embed(
+            title="No se pudo ejecutar el comando",
+            description=message,
+            colour=discord.Colour.from_rgb(231, 76, 60),
+            timestamp=discord.utils.utcnow(),
         )
+        embed.set_footer(text="Inténtalo nuevamente más tarde")
         try:
             if interaction.response.is_done():
-                await interaction.followup.send(message, ephemeral=True)
+                await interaction.followup.send(embed=embed, ephemeral=True)
             else:
-                await interaction.response.send_message(message, ephemeral=True)
+                await interaction.response.send_message(embed=embed, ephemeral=True)
         except discord.HTTPException:
             logger.exception("No se pudo enviar el mensaje de error al usuario.")
 
