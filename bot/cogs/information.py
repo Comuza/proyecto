@@ -86,6 +86,11 @@ class Information(commands.Cog):
             inline=False,
         )
         embed.add_field(
+            name="Administración",
+            value="`/embed` — publica un embed personalizado. Solo administradores.",
+            inline=False,
+        )
+        embed.add_field(
             name="Permisos",
             value=(
                 "Los comandos de información son de solo lectura. "

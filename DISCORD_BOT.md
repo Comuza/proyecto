@@ -14,11 +14,17 @@ bot/
 ├── logging_config.py    # Logs en stdout para Replit/Render
 └── cogs/
     ├── __init__.py
-    └── health.py        # Comando slash /ping de comprobación
+    ├── embed.py         # Comando administrativo /embed
+    ├── health.py        # Comando slash /ping de comprobación
+    └── information.py   # Comandos de ayuda e información
 ```
 
 Cada bloque de comandos nuevo debe vivir en un archivo independiente dentro
 de `bot/cogs/`. Se cargará automáticamente sin modificar el núcleo.
+
+Las funciones compartidas para crear y validar embeds viven en
+`bot/utils/embeds.py`, para poder reutilizarlas en anuncios, bienvenidas y
+logs.
 
 ## Variables de entorno
 
