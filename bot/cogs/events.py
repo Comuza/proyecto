@@ -12,8 +12,6 @@ from typing import Any, ParamSpec, TypeVar
 import discord
 from discord.ext import commands
 
-from bot.config import Settings
-
 logger = logging.getLogger("discord_bot.cogs.events")
 
 P = ParamSpec("P")
@@ -46,7 +44,7 @@ class ServerEvents(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.settings: Settings = bot.settings
+        self.guild_config = bot.guild_config
 
     def _footer_name(self) -> str:
         return self.bot.user.name if self.bot.user is not None else "Bot de Discord"
@@ -67,7 +65,11 @@ class ServerEvents(commands.Cog):
         embed.set_footer(text=self._footer_name())
         return embed
 
-    async def _get_channel(self, channel_id: int) -> discord.abc.Messageable | None:
+    async def _get_channel(
+        self,
+        guild: discord.Guild,
+        channel_id: int,
+    ) -> discord.abc.Messageable | None:
         channel = self.bot.get_channel(channel_id)
         if channel is None:
             try:
@@ -76,6 +78,13 @@ class ServerEvents(commands.Cog):
                 logger.exception("No se pudo obtener el canal configurado %s.", channel_id)
                 return None
 
+        if getattr(channel, "guild", None) is not None and channel.guild.id != guild.id:
+            logger.error(
+                "El canal %s no pertenece al servidor %s.",
+                channel_id,
+                guild.id,
+            )
+            return None
         if not isinstance(channel, discord.abc.Messageable):
             logger.error("El ID %s no corresponde a un canal de mensajes.", channel_id)
             return None
@@ -83,10 +92,13 @@ class ServerEvents(commands.Cog):
 
     async def _send_public(
         self,
-        channel_id: int,
+        guild: discord.Guild,
+        channel_id: int | None,
         embed: discord.Embed,
     ) -> None:
-        channel = await self._get_channel(channel_id)
+        if channel_id is None:
+            return
+        channel = await self._get_channel(guild, channel_id)
         if channel is None:
             return
         try:
@@ -96,6 +108,7 @@ class ServerEvents(commands.Cog):
 
     async def _send_log(
         self,
+        guild: discord.Guild,
         title: str,
         *,
         description: str | None = None,
@@ -105,7 +118,11 @@ class ServerEvents(commands.Cog):
         embed = self._embed(title, description=description, color=color)
         for name, value, inline in fields or []:
             embed.add_field(name=name, value=value[:1024], inline=inline)
-        await self._send_public(self.settings.logs_channel_id, embed)
+        await self._send_public(
+            guild,
+            self.guild_config.get(guild.id).logs_channel_id,
+            embed,
+        )
 
     @staticmethod
     def _short_text(value: str | None, fallback: str, limit: int = 1024) -> str:
@@ -163,8 +180,13 @@ class ServerEvents(commands.Cog):
             value=f"{current_members:,}",
             inline=True,
         )
-        await self._send_public(self.settings.welcome_channel_id, embed)
+        await self._send_public(
+            member.guild,
+            self.guild_config.get(member.guild.id).welcome_channel_id,
+            embed,
+        )
         await self._send_log(
+            member.guild,
             "Usuario incorporado",
             fields=[
                 ("Usuario", member.mention, True),
@@ -191,8 +213,13 @@ class ServerEvents(commands.Cog):
             value=f"{remaining_members:,}",
             inline=True,
         )
-        await self._send_public(self.settings.leave_channel_id, embed)
+        await self._send_public(
+            member.guild,
+            self.guild_config.get(member.guild.id).leave_channel_id,
+            embed,
+        )
         await self._send_log(
+            member.guild,
             "Usuario salió del servidor",
             fields=[
                 ("Nombre", member.display_name, True),
@@ -211,6 +238,7 @@ class ServerEvents(commands.Cog):
         )
         if entry is not None:
             await self._send_log(
+                member.guild,
                 "Usuario expulsado",
                 color=MODERATION_COLOR,
                 fields=[
@@ -231,6 +259,7 @@ class ServerEvents(commands.Cog):
         if message.author.bot or message.guild is None:
             return
         await self._send_log(
+            message.guild,
             "Mensaje eliminado",
             color=MODERATION_COLOR,
             fields=[
@@ -258,7 +287,15 @@ class ServerEvents(commands.Cog):
         # fuera de caché y evita duplicar el registro.
         if payload.cached_message is not None or payload.guild_id is None:
             return
+        guild = self.bot.get_guild(payload.guild_id)
+        if guild is None:
+            logger.warning(
+                "No se pudo resolver el servidor %s para registrar un mensaje eliminado.",
+                payload.guild_id,
+            )
+            return
         await self._send_log(
+            guild,
             "Mensaje eliminado",
             color=MODERATION_COLOR,
             fields=[
@@ -278,6 +315,7 @@ class ServerEvents(commands.Cog):
         if before.author.bot or before.guild is None or before.content == after.content:
             return
         await self._send_log(
+            before.guild,
             "Mensaje editado",
             fields=[
                 ("Autor", before.author.mention, True),
@@ -305,6 +343,7 @@ class ServerEvents(commands.Cog):
             user.id,
         )
         await self._send_log(
+            guild,
             "Usuario baneado",
             color=MODERATION_COLOR,
             fields=[
@@ -349,6 +388,7 @@ class ServerEvents(commands.Cog):
             else "El timeout fue retirado."
         )
         await self._send_log(
+            after.guild,
             title,
             color=MODERATION_COLOR,
             fields=[
@@ -367,6 +407,7 @@ class ServerEvents(commands.Cog):
         """Registra un warn para futuros comandos o módulos de moderación."""
 
         await self._send_log(
+            member.guild,
             "Warn aplicado",
             color=MODERATION_COLOR,
             fields=[
@@ -401,6 +442,7 @@ class ServerEvents(commands.Cog):
         if not changes:
             return
         await self._send_log(
+            after.guild,
             "Cambios importantes del servidor",
             fields=[("Cambios", "\n".join(changes), False)],
         )
@@ -409,6 +451,7 @@ class ServerEvents(commands.Cog):
     @safe_listener
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
         await self._send_log(
+            channel.guild,
             "Canal creado",
             fields=[
                 ("Canal", channel.mention, True),
@@ -421,6 +464,7 @@ class ServerEvents(commands.Cog):
     @safe_listener
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         await self._send_log(
+            channel.guild,
             "Canal eliminado",
             color=MODERATION_COLOR,
             fields=[
@@ -445,6 +489,7 @@ class ServerEvents(commands.Cog):
         if not changes:
             return
         await self._send_log(
+            after.guild,
             "Canal actualizado",
             fields=[
                 ("Canal", after.mention, True),
@@ -456,6 +501,7 @@ class ServerEvents(commands.Cog):
     @safe_listener
     async def on_guild_role_create(self, role: discord.Role) -> None:
         await self._send_log(
+            role.guild,
             "Rol creado",
             fields=[
                 ("Rol", role.mention, True),
@@ -468,6 +514,7 @@ class ServerEvents(commands.Cog):
     @safe_listener
     async def on_guild_role_delete(self, role: discord.Role) -> None:
         await self._send_log(
+            role.guild,
             "Rol eliminado",
             color=MODERATION_COLOR,
             fields=[
@@ -493,6 +540,7 @@ class ServerEvents(commands.Cog):
         if not changes:
             return
         await self._send_log(
+            after.guild,
             "Rol actualizado",
             fields=[
                 ("Rol", after.mention, True),

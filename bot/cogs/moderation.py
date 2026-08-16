@@ -24,6 +24,7 @@ class Moderation(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.settings: Settings = bot.settings
+        self.guild_config = bot.guild_config
 
     def _footer_name(self) -> str:
         return self.bot.user.name if self.bot.user is not None else "Bot de Discord"
@@ -74,17 +75,29 @@ class Moderation(commands.Cog):
     ) -> None:
         """Publica una auditoría completa en el canal de logs configurado."""
 
-        channel = self.bot.get_channel(self.settings.logs_channel_id)
+        guild = moderator.guild if isinstance(moderator, discord.Member) else None
+        if guild is None:
+            logger.warning("No se pudo determinar el servidor para un log de moderación.")
+            return
+
+        channel_id = self.guild_config.get(guild.id).logs_channel_id
+        if channel_id is None:
+            return
+
+        channel = self.bot.get_channel(channel_id)
         if channel is None:
             try:
-                channel = await self.bot.fetch_channel(self.settings.logs_channel_id)
+                channel = await self.bot.fetch_channel(channel_id)
             except (discord.Forbidden, discord.HTTPException, discord.NotFound):
                 logger.exception(
                     "No se pudo obtener el canal de logs %s.",
-                    self.settings.logs_channel_id,
+                    channel_id,
                 )
                 return
 
+        if getattr(channel, "guild", None) is not None and channel.guild.id != guild.id:
+            logger.error("El canal de logs %s no pertenece al servidor %s.", channel_id, guild.id)
+            return
         if not isinstance(channel, discord.abc.Messageable):
             logger.error("El canal de logs configurado no permite enviar mensajes.")
             return

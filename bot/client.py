@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.config import Settings
+from bot.guild_config import GuildConfigStore
 
 logger = logging.getLogger("discord_bot.client")
 
@@ -34,6 +35,7 @@ class DiscordBot(commands.Bot):
             reconnect=True,
         )
         self.settings = settings
+        self.guild_config = GuildConfigStore()
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
