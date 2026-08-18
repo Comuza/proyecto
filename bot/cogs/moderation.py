@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.config import Settings
+from bot.storage.guild_config import GuildConfig
+from bot.utils.embeds import (
+    ERROR_COLOR,
+    SUCCESS_COLOR,
+    WARNING_COLOR,
+    build_embed,
+)
 
 logger = logging.getLogger("discord_bot.cogs.moderation")
 
-SUCCESS_COLOR = discord.Colour.from_rgb(46, 204, 113)
-MODERATION_COLOR = discord.Colour.from_rgb(231, 76, 60)
-WARNING_COLOR = discord.Colour.from_rgb(241, 196, 15)
+MODERATION_COLOR = ERROR_COLOR
 
 
 class Moderation(commands.Cog):
@@ -23,11 +28,47 @@ class Moderation(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.settings: Settings = bot.settings
         self.guild_config = bot.guild_config
+        self.warnings = bot.warnings
 
     def _footer_name(self) -> str:
         return self.bot.user.name if self.bot.user is not None else "Bot de Discord"
+
+    async def _get_mute_role(
+        self,
+        interaction: discord.Interaction[Any],
+        config: GuildConfig,
+    ) -> discord.Role | None:
+        """Devuelve el rol mute del servidor, validando jerarquía del bot."""
+        guild = interaction.guild
+        if guild is None:
+            await self._send_error(
+                interaction,
+                "Este comando solo puede utilizarse dentro de un servidor.",
+            )
+            return None
+        if config.mute_role_id is None:
+            await self._send_error(
+                interaction,
+                "No hay rol de mute configurado en este servidor. "
+                "Configúralo con `/config mute_role`.",
+            )
+            return None
+        mute_role = guild.get_role(config.mute_role_id)
+        if mute_role is None:
+            await self._send_error(
+                interaction,
+                f"No existe el rol mute configurado `{config.mute_role_id}`.",
+            )
+            return None
+        bot_member = guild.me
+        if bot_member is None or mute_role >= bot_member.top_role:
+            await self._send_error(
+                interaction,
+                "El rol mute debe estar por debajo del rol más alto del bot.",
+            )
+            return None
+        return mute_role
 
     def _embed(
         self,
@@ -36,14 +77,7 @@ class Moderation(commands.Cog):
         *,
         color: discord.Colour = SUCCESS_COLOR,
     ) -> discord.Embed:
-        embed = discord.Embed(
-            title=title,
-            description=description,
-            colour=color,
-            timestamp=discord.utils.utcnow(),
-        )
-        embed.set_footer(text=self._footer_name())
-        return embed
+        return build_embed(title, description, color=color, footer=self._footer_name())
 
     async def _send_error(
         self,
@@ -212,6 +246,13 @@ class Moderation(commands.Cog):
             moderator = interaction.user
             if not isinstance(moderator, discord.Member):
                 return
+            await self.warnings.add(
+                member.guild.id,
+                member.id,
+                moderator.id,
+                clean_reason,
+            )
+            count = len(self.warnings.list_for(member.guild.id, member.id))
             await self._send_log(
                 action="Warn",
                 target=member.mention,
@@ -223,15 +264,104 @@ class Moderation(commands.Cog):
             await interaction.response.send_message(
                 embed=self._embed(
                     "Advertencia registrada",
-                    f"{member.mention} recibió una advertencia.\n**Razón:** {clean_reason}",
+                    f"{member.mention} recibió una advertencia.\n"
+                    f"**Razón:** {clean_reason}\n"
+                    f"**Advertencias totales:** {count}",
                     color=WARNING_COLOR,
                 )
             )
-        except (ValueError, discord.Forbidden, discord.NotFound, discord.HTTPException) as error:
+        except (ValueError, discord.Forbidden, discord.NotFound, discord.HTTPException, OSError) as error:
             if isinstance(error, ValueError):
                 await self._send_error(interaction, str(error))
             else:
                 await self._action_error(interaction, error, "warn")
+
+    @app_commands.command(
+        name="warnings",
+        description="Muestra las advertencias registradas de un usuario.",
+    )
+    @app_commands.describe(member="Usuario cuyas advertencias quieres consultar.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
+    async def warnings(
+        self,
+        interaction: discord.Interaction[Any],
+        member: discord.Member,
+    ) -> None:
+        guild = interaction.guild
+        if guild is None:
+            await self._send_error(
+                interaction,
+                "Este comando solo puede utilizarse dentro de un servidor.",
+            )
+            return
+
+        records = self.warnings.list_for(guild.id, member.id)
+        if not records:
+            await interaction.response.send_message(
+                embed=self._embed(
+                    "Sin advertencias",
+                    f"{member.mention} no tiene advertencias registradas.",
+                    color=SUCCESS_COLOR,
+                )
+            )
+            return
+
+        lines = []
+        for index, record in enumerate(records[:15], start=1):
+            moderator = self.bot.get_user(record.moderator_id)
+            moderator_text = moderator.mention if moderator else f"`{record.moderator_id}`"
+            timestamp = record.created_at or "Fecha desconocida"
+            lines.append(
+                f"**{index}.** {timestamp}\n"
+                f"> {record.reason}\n"
+                f"> Mod: {moderator_text}"
+            )
+        embed = self._embed(
+            "Advertencias de " + member.display_name,
+            f"Total: **{len(records)}**\n\n" + "\n\n".join(lines),
+            color=WARNING_COLOR,
+        )
+        if len(records) > 15:
+            embed.add_field(
+                name="Nota",
+                value=f"Se muestran las 15 más recientes de {len(records)}.",
+                inline=False,
+            )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="clearwarnings",
+        description="Elimina todas las advertencias registradas de un usuario.",
+    )
+    @app_commands.describe(member="Usuario al que se le retirarán las advertencias.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
+    async def clearwarnings(
+        self,
+        interaction: discord.Interaction[Any],
+        member: discord.Member,
+    ) -> None:
+        guild = interaction.guild
+        if guild is None:
+            await self._send_error(
+                interaction,
+                "Este comando solo puede utilizarse dentro de un servidor.",
+            )
+            return
+        try:
+            removed = await self.warnings.clear(guild.id, member.id)
+            await interaction.response.send_message(
+                embed=self._embed(
+                    "Advertencias eliminadas",
+                    f"Se eliminaron **{removed}** advertencia(s) de {member.mention}.",
+                    color=SUCCESS_COLOR,
+                )
+            )
+        except (OSError, discord.HTTPException) as error:
+            await self._action_error(interaction, error, "clearwarnings")
 
     @app_commands.command(
         name="kick",
@@ -394,19 +524,11 @@ class Moderation(commands.Cog):
             moderator = interaction.user
             if guild is None or not isinstance(moderator, discord.Member):
                 return
-            mute_role = guild.get_role(self.settings.mute_role_id)
+            mute_role = await self._get_mute_role(
+                interaction,
+                self.guild_config.get(guild.id),
+            )
             if mute_role is None:
-                await self._send_error(
-                    interaction,
-                    f"No existe el rol mute configurado `{self.settings.mute_role_id}`.",
-                )
-                return
-            bot_member = guild.me
-            if bot_member is None or mute_role >= bot_member.top_role:
-                await self._send_error(
-                    interaction,
-                    "El rol mute debe estar por debajo del rol más alto del bot.",
-                )
                 return
             if mute_role in member.roles:
                 await self._send_error(interaction, "El usuario ya tiene aplicado el mute.")
@@ -451,19 +573,11 @@ class Moderation(commands.Cog):
             moderator = interaction.user
             if guild is None or not isinstance(moderator, discord.Member):
                 return
-            mute_role = guild.get_role(self.settings.mute_role_id)
+            mute_role = await self._get_mute_role(
+                interaction,
+                self.guild_config.get(guild.id),
+            )
             if mute_role is None:
-                await self._send_error(
-                    interaction,
-                    f"No existe el rol mute configurado `{self.settings.mute_role_id}`.",
-                )
-                return
-            bot_member = guild.me
-            if bot_member is None or mute_role >= bot_member.top_role:
-                await self._send_error(
-                    interaction,
-                    "El rol mute debe estar por debajo del rol más alto del bot.",
-                )
                 return
             if mute_role not in member.roles:
                 await self._send_error(interaction, "El usuario no tiene aplicado el mute.")
@@ -530,6 +644,136 @@ class Moderation(commands.Cog):
             await interaction.edit_original_response(embed=confirmation)
         except (discord.Forbidden, discord.NotFound, discord.HTTPException) as error:
             await self._action_error(interaction, error, "clear")
+
+    @app_commands.command(
+        name="timeout",
+        description="Silencia temporalmente a un usuario durante una duración.",
+    )
+    @app_commands.describe(
+        member="Usuario que será silenciado.",
+        minutes="Duración en minutos (1 a 40320, es decir, 28 días).",
+        reason="Razón obligatoria del silencio.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
+    async def timeout(
+        self,
+        interaction: discord.Interaction[Any],
+        member: discord.Member,
+        minutes: app_commands.Range[int, 1, 40320],
+        reason: str,
+    ) -> None:
+        try:
+            clean_reason = self._reason(reason)
+            if not await self._validate_target(interaction, member):
+                return
+            moderator = interaction.user
+            if not isinstance(moderator, discord.Member):
+                return
+            until = discord.utils.utcnow() + timedelta(minutes=minutes)
+            await member.timeout(until, reason=clean_reason)
+            await self._send_log(
+                action="Timeout",
+                target=member.mention,
+                target_id=member.id,
+                moderator=moderator,
+                reason=clean_reason,
+            )
+            await interaction.response.send_message(
+                embed=self._embed(
+                    "Silencio aplicado",
+                    f"{member.mention} fue silenciado hasta "
+                    f"{discord.utils.format_dt(until, style='F')}.\n"
+                    f"**Razón:** {clean_reason}",
+                    color=WARNING_COLOR,
+                )
+            )
+        except (ValueError, discord.Forbidden, discord.NotFound, discord.HTTPException) as error:
+            if isinstance(error, ValueError):
+                await self._send_error(interaction, str(error))
+            else:
+                await self._action_error(interaction, error, "timeout")
+
+    @app_commands.command(
+        name="untimeout",
+        description="Retira el silencio temporal de un usuario.",
+    )
+    @app_commands.describe(member="Usuario al que se retirará el silencio.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
+    async def untimeout(
+        self,
+        interaction: discord.Interaction[Any],
+        member: discord.Member,
+    ) -> None:
+        try:
+            if not await self._validate_target(interaction, member):
+                return
+            moderator = interaction.user
+            if not isinstance(moderator, discord.Member):
+                return
+            await member.timeout(None, reason="Silencio retirado por moderación")
+            await self._send_log(
+                action="Untimeout",
+                target=member.mention,
+                target_id=member.id,
+                moderator=moderator,
+                reason="Retiro del silencio solicitado por moderación.",
+            )
+            await interaction.response.send_message(
+                embed=self._embed(
+                    "Silencio retirado",
+                    f"Se retiró el silencio a {member.mention}.",
+                )
+            )
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as error:
+            await self._action_error(interaction, error, "untimeout")
+
+    @app_commands.command(
+        name="slowmode",
+        description="Ajusta el modo lento del canal (0 para desactivarlo).",
+    )
+    @app_commands.describe(
+        channel="Canal objetivo. Por defecto, el canal actual.",
+        seconds="Segundos de espera entre mensajes (0 a 21600).",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_channels=True)
+    @app_commands.checks.has_permissions(manage_channels=True)
+    async def slowmode(
+        self,
+        interaction: discord.Interaction[Any],
+        seconds: app_commands.Range[int, 0, 21600],
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        target = channel or interaction.channel
+        if not isinstance(target, discord.TextChannel):
+            await interaction.response.send_message(
+                "El modo lento solo puede aplicarse en canales de texto.",
+            )
+            return
+        try:
+            await target.edit(slowmode_delay=seconds)
+            moderator = interaction.user
+            if isinstance(moderator, discord.Member):
+                await self._send_log(
+                    action="Slowmode",
+                    target=target.mention,
+                    target_id=target.id,
+                    moderator=moderator,
+                    reason=f"Modo lento configurado a {seconds} segundos.",
+                )
+            state = "desactivado" if seconds == 0 else f"configurado a {seconds} segundos"
+            await interaction.response.send_message(
+                embed=self._embed(
+                    "Modo lento actualizado",
+                    f"El modo lento de {target.mention} quedó **{state}**.",
+                )
+            )
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException) as error:
+            await self._action_error(interaction, error, "slowmode")
 
 
 async def setup(bot: commands.Bot) -> None:

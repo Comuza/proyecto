@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.utils.embeds import confirmation_embed, error_embed, parse_color
+from bot.utils.embeds import error_embed, parse_color, success_embed
 
 logger = logging.getLogger("discord_bot.cogs.embed")
 
@@ -26,7 +26,7 @@ class EmbedCommands(commands.Cog):
         interaction: discord.Interaction[Any],
         description: str,
     ) -> None:
-        embed = error_embed(description)
+        embed = error_embed("No se pudo crear el embed", description)
         if interaction.response.is_done():
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
@@ -106,10 +106,11 @@ class EmbedCommands(commands.Cog):
             if footer is not None and footer.strip():
                 custom_embed.set_footer(text=footer.strip())
 
-            confirmation = confirmation_embed(
+            confirmation = success_embed(
+                "Embed publicado correctamente",
                 f"Publicado por {interaction.user.mention}. "
                 "Este mensaje puede reutilizarse como base para anuncios, "
-                "bienvenidas y registros."
+                "bienvenidas y registros.",
             )
             # No es ephemeral: tanto el contenido como la confirmación son
             # visibles públicamente para los miembros del canal.

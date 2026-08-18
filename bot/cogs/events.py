@@ -4,39 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from functools import wraps
-from typing import Any, ParamSpec, TypeVar
 
 import discord
 from discord.ext import commands
 
+from bot.utils.embeds import (
+    ERROR_COLOR,
+    INFO_COLOR,
+    SUCCESS_COLOR,
+    WARNING_COLOR,
+    build_embed,
+)
+from bot.utils.safe import safe_listener
+
 logger = logging.getLogger("discord_bot.cogs.events")
 
-P = ParamSpec("P")
-R = TypeVar("R")
-
-WELCOME_COLOR = discord.Colour.from_rgb(46, 204, 113)
-LEAVE_COLOR = discord.Colour.from_rgb(241, 196, 15)
-LOG_COLOR = discord.Colour.from_rgb(52, 152, 219)
-MODERATION_COLOR = discord.Colour.from_rgb(231, 76, 60)
-
-
-def safe_listener(
-    function: Callable[..., Awaitable[R]],
-) -> Callable[..., Awaitable[R | None]]:
-    """Evita que un fallo de un evento cierre o interrumpa el bot."""
-
-    @wraps(function)
-    async def wrapped(self: Any, *args: P.args, **kwargs: P.kwargs) -> R | None:
-        try:
-            return await function(self, *args, **kwargs)
-        except Exception:
-            logger.exception("Error no controlado en el evento %s.", function.__name__)
-            return None
-
-    return wrapped
+WELCOME_COLOR = SUCCESS_COLOR
+LEAVE_COLOR = WARNING_COLOR
+LOG_COLOR = INFO_COLOR
+MODERATION_COLOR = ERROR_COLOR
 
 
 class ServerEvents(commands.Cog):
@@ -56,14 +43,12 @@ class ServerEvents(commands.Cog):
         description: str | None = None,
         color: discord.Colour = LOG_COLOR,
     ) -> discord.Embed:
-        embed = discord.Embed(
-            title=title,
-            description=description,
-            colour=color,
-            timestamp=discord.utils.utcnow(),
+        return build_embed(
+            title,
+            description,
+            color=color,
+            footer=self._footer_name(),
         )
-        embed.set_footer(text=self._footer_name())
-        return embed
 
     async def _get_channel(
         self,
@@ -115,13 +100,15 @@ class ServerEvents(commands.Cog):
         color: discord.Colour = LOG_COLOR,
         fields: list[tuple[str, str, bool]] | None = None,
     ) -> None:
-        embed = self._embed(title, description=description, color=color)
-        for name, value, inline in fields or []:
-            embed.add_field(name=name, value=value[:1024], inline=inline)
-        await self._send_public(
+        from bot.utils.logging import send_log
+
+        await send_log(
+            self.bot,
             guild,
-            self.guild_config.get(guild.id).logs_channel_id,
-            embed,
+            title,
+            description=description,
+            color=color,
+            fields=fields,
         )
 
     @staticmethod
@@ -132,6 +119,24 @@ class ServerEvents(commands.Cog):
         if len(text) > limit:
             return f"{text[: limit - 3]}..."
         return text
+
+    @staticmethod
+    def _render_template(
+        template: str | None,
+        *,
+        member: discord.Member | discord.User,
+        server_name: str,
+        member_count: int,
+    ) -> str | None:
+        """Sustituye las variables de un mensaje personalizado."""
+        if template is None:
+            return None
+        return (
+            template.replace("{user}", member.mention)
+            .replace("{username}", getattr(member, "display_name", member.name))
+            .replace("{server}", server_name)
+            .replace("{memberCount}", f"{member_count:,}")
+        )
 
     @staticmethod
     def _is_recent(entry: discord.AuditLogEntry, seconds: int = 20) -> bool:
@@ -161,30 +166,38 @@ class ServerEvents(commands.Cog):
     @commands.Cog.listener()
     @safe_listener
     async def on_member_join(self, member: discord.Member) -> None:
+        config = self.guild_config.get(member.guild.id)
         current_members = member.guild.member_count or 0
-        embed = self._embed(
-            "Bienvenido al servidor",
-            description=f"Te damos la bienvenida, {member.mention}.",
-            color=WELCOME_COLOR,
-        )
-        embed.set_thumbnail(url=member.display_avatar.url)
-        embed.add_field(name="Nombre", value=member.display_name, inline=True)
-        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
-        embed.add_field(
-            name="Fecha de entrada",
-            value=discord.utils.format_dt(discord.utils.utcnow(), style="F"),
-            inline=False,
-        )
-        embed.add_field(
-            name="Miembros actuales",
-            value=f"{current_members:,}",
-            inline=True,
-        )
-        await self._send_public(
-            member.guild,
-            self.guild_config.get(member.guild.id).welcome_channel_id,
-            embed,
-        )
+        if config.system_active("welcome"):
+            description = self._render_template(
+                config.welcome_message,
+                member=member,
+                server_name=member.guild.name,
+                member_count=current_members,
+            ) or f"Te damos la bienvenida, {member.mention}."
+            embed = self._embed(
+                "Bienvenido al servidor",
+                description=description,
+                color=WELCOME_COLOR,
+            )
+            embed.set_thumbnail(url=member.display_avatar.url)
+            embed.add_field(name="Nombre", value=member.display_name, inline=True)
+            embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
+            embed.add_field(
+                name="Fecha de entrada",
+                value=discord.utils.format_dt(discord.utils.utcnow(), style="F"),
+                inline=False,
+            )
+            embed.add_field(
+                name="Miembros actuales",
+                value=f"{current_members:,}",
+                inline=True,
+            )
+            await self._send_public(
+                member.guild,
+                config.welcome_channel_id,
+                embed,
+            )
         await self._send_log(
             member.guild,
             "Usuario incorporado",
@@ -199,25 +212,33 @@ class ServerEvents(commands.Cog):
     @commands.Cog.listener()
     @safe_listener
     async def on_member_remove(self, member: discord.Member) -> None:
+        config = self.guild_config.get(member.guild.id)
         remaining_members = max((member.guild.member_count or 1) - 1, 0)
-        embed = self._embed(
-            "Un miembro ha salido",
-            description=f"{member.display_name} ya no forma parte del servidor.",
-            color=LEAVE_COLOR,
-        )
-        embed.set_thumbnail(url=member.display_avatar.url)
-        embed.add_field(name="Nombre", value=member.display_name, inline=True)
-        embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
-        embed.add_field(
-            name="Miembros restantes",
-            value=f"{remaining_members:,}",
-            inline=True,
-        )
-        await self._send_public(
-            member.guild,
-            self.guild_config.get(member.guild.id).leave_channel_id,
-            embed,
-        )
+        if config.system_active("leave"):
+            description = self._render_template(
+                config.leave_message,
+                member=member,
+                server_name=member.guild.name,
+                member_count=remaining_members,
+            ) or f"{member.display_name} ya no forma parte del servidor."
+            embed = self._embed(
+                "Un miembro ha salido",
+                description=description,
+                color=LEAVE_COLOR,
+            )
+            embed.set_thumbnail(url=member.display_avatar.url)
+            embed.add_field(name="Nombre", value=member.display_name, inline=True)
+            embed.add_field(name="ID", value=f"`{member.id}`", inline=True)
+            embed.add_field(
+                name="Miembros restantes",
+                value=f"{remaining_members:,}",
+                inline=True,
+            )
+            await self._send_public(
+                member.guild,
+                config.leave_channel_id,
+                embed,
+            )
         await self._send_log(
             member.guild,
             "Usuario salió del servidor",

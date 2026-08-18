@@ -12,7 +12,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.config import Settings
-from bot.guild_config import GuildConfigStore
+from bot.storage.guild_config import GuildConfigStore
+from bot.storage.warnings import WarningsStore
 
 logger = logging.getLogger("discord_bot.client")
 
@@ -36,13 +37,14 @@ class DiscordBot(commands.Bot):
         )
         self.settings = settings
         self.guild_config = GuildConfigStore()
+        self.warnings = WarningsStore()
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
         await self._load_cogs()
         try:
             await asyncio.wait_for(self._sync_commands(), timeout=30)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.error(
                 "La sincronización de comandos superó el tiempo límite. "
                 "El bot continuará conectado y se reintentará en el próximo arranque."

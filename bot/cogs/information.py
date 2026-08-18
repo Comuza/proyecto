@@ -10,12 +10,83 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot import __version__
+from bot.utils.embeds import (
+    ERROR_COLOR,
+    PRIMARY_COLOR,
+    SUCCESS_COLOR,
+    build_embed,
+)
 
 logger = logging.getLogger("discord_bot.cogs.information")
 
-PRIMARY_COLOR = discord.Colour.from_rgb(88, 101, 242)
-SUCCESS_COLOR = discord.Colour.from_rgb(46, 204, 113)
-ERROR_COLOR = discord.Colour.from_rgb(231, 76, 60)
+HELP_CATEGORIES: dict[str, list[str]] = {
+    "Información": ["help", "ping", "botinfo", "serverinfo", "userinfo"],
+    "Moderación": [
+        "warn",
+        "warnings",
+        "clearwarnings",
+        "kick",
+        "ban",
+        "unban",
+        "mute",
+        "unmute",
+        "timeout",
+        "untimeout",
+        "clear",
+        "slowmode",
+    ],
+    "Seguridad": ["security"],
+    "Configuración": ["setup", "welcome", "leave", "logs", "config"],
+    "Utilidades": ["embed"],
+}
+
+_CATEGORY_DESCRIPTIONS = {
+    "Información": "Datos del bot, del servidor y de los usuarios.",
+    "Moderación": "Acciones de moderación y advertencias.",
+    "Seguridad": "AutoMod, anti-spam y anti-raid.",
+    "Configuración": "Canales, mensajes y sistemas por servidor.",
+    "Utilidades": "Herramientas administrativas de contenido.",
+}
+
+_ADMIN_FLAGS = (
+    "administrator",
+    "manage_guild",
+    "moderate_members",
+    "ban_members",
+    "kick_members",
+    "manage_messages",
+    "manage_channels",
+    "manage_roles",
+)
+
+
+class HelpSelect(discord.ui.Select):
+    """Select de categorías para navegar la ayuda."""
+
+    def __init__(self, render: Any) -> None:
+        options = [
+            discord.SelectOption(label=label, value=label, description=_CATEGORY_DESCRIPTIONS.get(label))
+            for label in HELP_CATEGORIES
+        ]
+        super().__init__(
+            placeholder="Elige una categoría…",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+        self.render = render
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        embed = self.render(self.values[0])
+        await interaction.response.edit_message(embed=embed)
+
+
+class HelpView(discord.ui.View):
+    """Vista que mantiene el select de categorías activo."""
+
+    def __init__(self, render: Any) -> None:
+        super().__init__(timeout=180)
+        self.add_item(HelpSelect(render))
 
 
 class Information(commands.Cog):
@@ -31,14 +102,12 @@ class Information(commands.Cog):
         *,
         color: discord.Colour = PRIMARY_COLOR,
     ) -> discord.Embed:
-        embed = discord.Embed(
-            title=title,
-            description=description,
-            colour=color,
-            timestamp=discord.utils.utcnow(),
+        return build_embed(
+            title,
+            description,
+            color=color,
+            footer="Información proporcionada por el bot",
         )
-        embed.set_footer(text="Información proporcionada por el bot")
-        return embed
 
     async def _send_error(
         self,
@@ -55,6 +124,63 @@ class Information(commands.Cog):
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    def _build_registry(self) -> dict[str, list[tuple[str | None, str, bool]]]:
+        """Registra comandos reales del árbol: (sub, desc, admin_only)."""
+        registry: dict[str, list[tuple[str | None, str, bool]]] = {}
+        for command in self.bot.tree.get_commands():
+            subs = getattr(command, "commands", None)
+            if subs:
+                entries = [
+                    (sub.name, sub.description or "Sin descripción.", self._is_admin_only(sub))
+                    for sub in subs
+                ]
+            else:
+                entries = [
+                    (None, command.description or "Sin descripción.", self._is_admin_only(command))
+                ]
+            registry[command.name] = entries
+        return registry
+
+    @staticmethod
+    def _is_admin_only(command: app_commands.Command[Any, Any, Any]) -> bool:
+        permissions = command.default_permissions
+        if permissions is None:
+            return False
+        return any(getattr(permissions, flag, False) for flag in _ADMIN_FLAGS)
+
+    def _render_category(self, category: str) -> discord.Embed:
+        registry = self._build_registry()
+        lines: list[str] = []
+        for name in HELP_CATEGORIES[category]:
+            entries = registry.get(name)
+            if entries is None:
+                continue
+            for sub, description, admin in entries:
+                full = f"/{name} {sub}" if sub else f"/{name}"
+                marker = " 🔒" if admin else ""
+                lines.append(f"`{full}`{marker} — {description}")
+        if not lines:
+            lines.append("No hay comandos disponibles en esta categoría.")
+        embed = self._embed(
+            f"Ayuda — {category}",
+            "\n".join(lines),
+        )
+        embed.set_footer(
+            text="🔒 = solo administradores o staff · Información proporcionada por el bot"
+        )
+        return embed
+
+    def _render_overview(self) -> discord.Embed:
+        embed = self._embed(
+            "Centro de ayuda",
+            "Elige una categoría para ver sus comandos. "
+            "Los comandos se sincronizan con lo que el bot tiene cargado.",
+            color=SUCCESS_COLOR,
+        )
+        for label, description in _CATEGORY_DESCRIPTIONS.items():
+            embed.add_field(name=label, value=description, inline=False)
+        return embed
+
     @app_commands.command(
         name="help",
         description="Muestra las categorías y comandos disponibles.",
@@ -62,51 +188,8 @@ class Information(commands.Cog):
     async def help(self, interaction: discord.Interaction[Any]) -> None:
         """Muestra la ayuda actual sin duplicar la lógica de otros comandos."""
 
-        embed = self._embed(
-            "Centro de ayuda",
-            "Estos son los comandos disponibles actualmente. "
-            "Usa el menú de comandos slash para ver sus opciones.",
-            color=SUCCESS_COLOR,
-        )
-        embed.add_field(
-            name="Utilidad",
-            value=(
-                "`/help` — muestra esta ayuda.\n"
-                "`/ping` — comprueba la conexión y latencia."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Información",
-            value=(
-                "`/botinfo` — muestra información del bot.\n"
-                "`/serverinfo` — muestra información del servidor.\n"
-                "`/userinfo` — muestra información de un usuario."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Administración",
-            value=(
-                "`/embed` — publica un embed personalizado.\n"
-                "`/warn` — registra una advertencia.\n"
-                "`/kick` — expulsa a un usuario.\n"
-                "`/ban` y `/unban` — gestionan baneos.\n"
-                "`/mute` y `/unmute` — gestionan el rol mute.\n"
-                "`/clear` — elimina mensajes."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Permisos",
-            value=(
-                "Los comandos de información son de solo lectura. "
-                "Las funciones administrativas futuras limitarán su uso "
-                "a los permisos necesarios."
-            ),
-            inline=False,
-        )
-        await interaction.response.send_message(embed=embed)
+        view = HelpView(self._render_category)
+        await interaction.response.send_message(embed=self._render_overview(), view=view)
 
     @app_commands.command(
         name="botinfo",

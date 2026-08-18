@@ -1,112 +1,125 @@
-# Base profesional del bot de Discord
+# Bot de Discord — Guía del proyecto
 
-La base del bot está en `bot/` y usa `discord.py` con comandos slash. El token
-no aparece en el código: el proceso solo lee la variable `DISCORD_TOKEN`.
+Bot de moderación, seguridad y utilidades con `discord.py` (comandos slash).
+El token nunca aparece en el código: el proceso solo lee `DISCORD_TOKEN`.
 
 ## Estructura
 
 ```text
+main.py                  # Punto de entrada: delega en bot.main.main()
 bot/
 ├── __main__.py          # Permite ejecutar: python -m bot
-├── main.py              # Arranque, apagado y reintentos del proceso
-├── client.py            # Cliente Discord, carga de Cogs y sincronización
-├── config.py            # Configuración validada desde el entorno
-├── logging_config.py    # Logs en stdout para Replit/Render
-└── cogs/
-    ├── __init__.py
-    ├── embed.py         # Comando administrativo /embed
-    ├── events.py        # Welcome, Leave y auditoría pública
-    ├── health.py        # Comando slash /ping de comprobación
-    └── information.py   # Comandos de ayuda e información
+├── main.py              # Arranque, apagado (SIGINT/SIGTERM) y reintentos
+├── client.py            # DiscordBot: carga de cogs, sync y registro de errores
+├── config.py            # Settings del proceso (solo variables de entorno)
+├── logging_config.py    # Logs en stdout para Render/Replit
+├── storage/             # Persistencia JSON aislada por servidor
+│   ├── base.py          # AtomicJsonStore + default_data_dir()
+│   ├── guild_config.py  # GuildConfig y GuildConfigStore
+│   └── warnings.py      # WarningRecord y WarningsStore
+├── cogs/
+│   ├── embed.py         # /embed (admin)
+│   ├── events.py        # Welcome, Leave, Logs (eventos)
+│   ├── health.py        # /ping
+│   ├── information.py   # /help dinámico, /botinfo, /serverinfo, /userinfo
+│   ├── moderation.py    # warns, kick, ban, mute, clear, timeout, slowmode
+│   ├── security.py      # /security: AutoMod, anti-spam, anti-raid
+│   ├── server_config.py # /welcome /leave /logs + grupo /config
+│   └── setup.py         # /setup: estado real del servidor
+└── utils/
+    ├── embeds.py        # Construcción centralizada de embeds
+    ├── logging.py       # send_log, is_staff, notify_user
+    └── safe.py          # safe_listener para eventos
+tests/                   # Suite pytest (32 tests)
 ```
 
-Cada bloque de comandos nuevo debe vivir en un archivo independiente dentro
-de `bot/cogs/`. Se cargará automáticamente sin modificar el núcleo.
+Cada bloque de comandos vive en un archivo dentro de `bot/cogs/` y se carga
+automáticamente sin tocar el núcleo.
 
-Las funciones compartidas para crear y validar embeds viven en
-`bot/utils/embeds.py`, para poder reutilizarlas en anuncios, bienvenidas y
-logs.
+## Configuración por servidor
 
-## Canales de eventos
+Todo lo que depende de cada servidor vive en `GuildConfig` (persistido en JSON),
+no en variables globales. Esto garantiza aislamiento total entre guilds:
 
-Los canales de Welcome, Leave y Logs se configuran por defecto en
-`bot/config.py` y pueden sobrescribirse con variables de entorno:
+- Canales de `welcome`, `leave` y `logs` (activables/desactivables).
+- Rol de mute (`mute_role_id`).
+- AutoMod: palabras prohibidas, límites de spam, menciones y enlaces.
+- Anti-raid: umbral de entradas, ventana y acción (`none`/`kick`/`timeout`).
 
-- `WELCOME_CHANNEL_ID`: `1532953323890675804`
-- `LEAVE_CHANNEL_ID`: `1532953418929537195`
-- `LOGS_CHANNEL_ID`: `1533257301526319175`
-- `MUTE_ROLE_ID`: `1534947710329815234`
+Para configurarlo en Discord: `/setup` (estado) y `/config` (grupo).
 
-Para recibir entradas, salidas, baneos y eventos completos de mensajes,
-habilita en Discord Developer Portal los intents privilegiados **Server Members
-Intent** y **Message Content Intent**. El bot también necesita permisos para
-ver y enviar mensajes en los tres canales y, si se quieren identificar kicks y
-moderadores, **View Audit Log**.
+## Persistencia
 
-Los warns no tienen un evento nativo de Discord. El Cog expone `log_warn()` para
-que el futuro módulo de moderación registre los warns en el mismo formato que
-los bans, kicks y mutes.
+Los datos se guardan en `BOT_DATA_DIR` si está definido; si no, en
+`bot/data/` (ignorado por git). Cada archivo JSON usa escritura atómica
+(`os.replace`) y bloqueo por proceso, por lo que es seguro reiniciar el bot.
 
-## Moderación
+> Nota para hosting efímero (Render free, Replit): el disco no es persistente.
+> Para datos duraderos, monta un volumen o apunta `BOT_DATA_DIR` a almacenamiento
+> persistente.
 
-El módulo `bot/cogs/moderation.py` contiene `/warn`, `/kick`, `/ban`, `/unban`,
-`/mute`, `/unmute` y `/clear`. Cada acción valida permisos, jerarquía de roles,
-razón obligatoria cuando corresponde y publica un embed de auditoría en
-`LOGS_CHANNEL_ID`.
+## Comandos
 
-El rol indicado por `MUTE_ROLE_ID` debe existir y estar por debajo del rol más
-alto del bot. El bot también necesita los permisos de Discord correspondientes
-para expulsar, banear, gestionar roles y borrar mensajes.
+| Comando | Descripción |
+| --- | --- |
+| `/ping` | Latencia del bot |
+| `/help` | Ayuda dinámica con menú de categorías |
+| `/botinfo` `/serverinfo` `/userinfo` | Información |
+| `/embed` | Enviar un embed personalizado (admin) |
+| `/setup` | Estado real de la configuración del servidor |
+| `/welcome` `/leave` `/logs` | Canales y activación de cada sistema |
+| `/config` | Grupo: `system`, `mute_role`, `welcome_message`, `leave_message`, `clear_channel` |
+| `/warn` `/warnings` `/clearwarnings` | Warns persistentes |
+| `/kick` `/ban` `/unban` `/mute` `/unmute` `/clear` | Moderación |
+| `/timeout` `/untimeout` `/slowmode` | Moderación temporal |
+| `/security` | Grupo: `status`, `automod`, `words`, `spam`, `mentions`, `links`, `anti_raid` |
 
 ## Variables de entorno
 
-### Replit
+| Variable | Obligatoria | Descripción |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Sí | Token del bot (nunca commitear) |
+| `DISCORD_GUILD_ID` | No | Sync instantánea de comandos en ese servidor |
+| `LOG_LEVEL` | No | `DEBUG`, `INFO`, `WARNING`, `ERROR` (default `INFO`) |
+| `BOT_DATA_DIR` | No | Ruta de persistencia (default `bot/data/`) |
+| `RECONNECT_INITIAL_DELAY` | No | Espera inicial entre reintentos (default `5.0`) |
+| `RECONNECT_MAX_DELAY` | No | Espera máxima (default `60.0`) |
 
-El secreto `DISCORD_TOKEN` ya está configurado de forma segura. Para desarrollo
-local, usa `.env.example` como referencia, pero no guardes el valor real en
-archivos del proyecto.
+## Intents
 
-Opcionales:
+El bot necesita en Discord Developer Portal:
 
-- `DISCORD_GUILD_ID`: ID del servidor de pruebas. Con esta variable, los
-  comandos aparecen casi al instante en ese servidor.
-- `LOG_LEVEL`: `DEBUG`, `INFO`, `WARNING` o `ERROR`.
+- **Server Members Intent** (welcome/leave).
+- **Message Content Intent** (AutoMod sobre contenido).
+- **View Audit Log** (identificar kicks y moderadores).
 
-### Ejecución local
+## Ejecución local
 
 ```bash
 export DISCORD_TOKEN="tu_token_fuera_del_código"
 python -m bot
 ```
 
-No se usa un archivo `.env` automáticamente para evitar que un token termine
-siendo leído o subido por accidente.
+No se lee `.env` automáticamente para evitar filtrar el token.
 
-## Discord Developer Portal
+## Pruebas
 
-Al crear el enlace de instalación, selecciona los scopes:
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest tests/
+```
 
-- `bot`
-- `applications.commands`
-
-La base usa intents mínimos y no necesita activar intents privilegiados para
-los comandos slash iniciales. Si un comando futuro necesita leer mensajes,
-miembros o presencia, se añadirá únicamente el intent necesario y se documentará.
+Los tests cubren almacenamiento aislado, persistencia, AutoMod, anti-spam,
+anti-raid, carga de cogs y comandos registrados. No requieren conexión real.
 
 ## Render u otro hosting 24/7
 
-`render.yaml` ya define un **Background Worker**. En el hosting:
+`render.yaml` define un **Background Worker** con `python -m bot`. En el hosting:
 
 1. Conecta el repositorio.
-2. Agrega `DISCORD_TOKEN` desde la sección de variables/secretos.
-3. Usa `requirements.txt` para instalar dependencias.
-4. El comando de inicio es `python -m bot`.
+2. Define `DISCORD_TOKEN` como secreto.
+3. Instala dependencias con `requirements.txt`.
+4. Comando de inicio: `python -m bot`.
 
-El cliente de `discord.py` intenta reconectar automáticamente. Además, el
-proceso tiene un bucle de recuperación con espera incremental para volver a
-iniciar la sesión si ocurre un fallo inesperado.
-
-## Comprobación inicial
-
-Con el secreto disponible, ejecuta el bot y usa `/ping`. Todas las respuestas
-incluidas en esta base están en español.
+El cliente reconecta automáticamente; además `bot/main.py` reintenta la sesión
+con espera incremental y cierra de forma limpia ante `SIGINT`/`SIGTERM`.

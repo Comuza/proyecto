@@ -1,4 +1,4 @@
-"""Constructores y validaciones reutilizables para embeds del bot."""
+"""Constructores reutilizables para una UX consistente en todos los embeds."""
 
 from __future__ import annotations
 
@@ -7,6 +7,9 @@ import discord
 PRIMARY_COLOR = discord.Colour.from_rgb(88, 101, 242)
 SUCCESS_COLOR = discord.Colour.from_rgb(46, 204, 113)
 ERROR_COLOR = discord.Colour.from_rgb(231, 76, 60)
+WARNING_COLOR = discord.Colour.from_rgb(241, 196, 15)
+INFO_COLOR = discord.Colour.from_rgb(52, 152, 219)
+MODERATION_COLOR = ERROR_COLOR
 
 
 def parse_color(value: str) -> discord.Colour:
@@ -29,27 +32,56 @@ def parse_color(value: str) -> discord.Colour:
     return discord.Colour(int(normalized, 16))
 
 
-def error_embed(description: str) -> discord.Embed:
-    """Crea un mensaje de error consistente para respuestas privadas."""
-
+def build_embed(
+    title: str,
+    description: str | None = None,
+    *,
+    color: discord.Colour = PRIMARY_COLOR,
+    footer: str | None = None,
+) -> discord.Embed:
+    """Crea un embed estándar con timestamp y footer opcional."""
     embed = discord.Embed(
-        title="No se pudo crear el embed",
+        title=title,
         description=description,
-        colour=ERROR_COLOR,
+        colour=color,
         timestamp=discord.utils.utcnow(),
     )
-    embed.set_footer(text="Revisa los datos e inténtalo nuevamente")
+    if footer:
+        embed.set_footer(text=footer)
     return embed
 
 
-def confirmation_embed(description: str) -> discord.Embed:
-    """Crea una confirmación pública consistente."""
+def info_embed(
+    title: str,
+    description: str | None = None,
+    *,
+    footer: str | None = None,
+) -> discord.Embed:
+    return build_embed(title, description, color=INFO_COLOR, footer=footer)
 
-    embed = discord.Embed(
-        title="Embed publicado correctamente",
-        description=description,
-        colour=SUCCESS_COLOR,
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.set_footer(text="Sistema profesional de embeds")
-    return embed
+
+def success_embed(
+    title: str,
+    description: str | None = None,
+    *,
+    footer: str | None = None,
+) -> discord.Embed:
+    return build_embed(title, description, color=SUCCESS_COLOR, footer=footer)
+
+
+def warning_embed(
+    title: str,
+    description: str | None = None,
+    *,
+    footer: str | None = None,
+) -> discord.Embed:
+    return build_embed(title, description, color=WARNING_COLOR, footer=footer)
+
+
+def error_embed(
+    title: str,
+    description: str | None = None,
+    *,
+    footer: str | None = None,
+) -> discord.Embed:
+    return build_embed(title, description, color=ERROR_COLOR, footer=footer)
