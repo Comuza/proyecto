@@ -13,6 +13,8 @@ from discord.ext import commands
 
 from bot.config import Settings
 from bot.storage.guild_config import GuildConfigStore
+from bot.storage.polls import PollStore
+from bot.storage.reaction_roles import ReactionRoleStore
 from bot.storage.warnings import WarningsStore
 
 logger = logging.getLogger("discord_bot.client")
@@ -38,6 +40,8 @@ class DiscordBot(commands.Bot):
         self.settings = settings
         self.guild_config = GuildConfigStore()
         self.warnings = WarningsStore()
+        self.reaction_roles = ReactionRoleStore()
+        self.polls = PollStore()
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:

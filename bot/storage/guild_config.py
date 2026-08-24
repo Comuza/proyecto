@@ -43,6 +43,11 @@ class GuildConfig:
     anti_raid_join_threshold: int = 10
     anti_raid_window: int = 30
     anti_raid_action: str = "none"
+    autorole_enabled: bool = False
+    autorole_role_id: int | None = None
+    invites_enabled: bool = False
+    invites_mode: str = "log"
+    invites_whitelist: tuple[str, ...] = ()
 
     def system_active(self, system: SystemSetting) -> bool:
         """Un sistema está activo si tiene canal configurado y está habilitado."""
@@ -116,6 +121,11 @@ class GuildConfigStore(AtomicJsonStore):
             ),
             anti_raid_window=cls._valid_positive_int(values.get("anti_raid_window"), 30),
             anti_raid_action=cls._valid_action(values.get("anti_raid_action")),
+            autorole_enabled=cls._valid_bool(values.get("autorole_enabled"), False),
+            autorole_role_id=cls._valid_id(values.get("autorole_role_id")),
+            invites_enabled=cls._valid_bool(values.get("invites_enabled"), False),
+            invites_mode=cls._valid_invite_mode(values.get("invites_mode")),
+            invites_whitelist=cls._valid_word_list(values.get("invites_whitelist")),
         )
 
     @staticmethod
@@ -139,6 +149,12 @@ class GuildConfigStore(AtomicJsonStore):
         if value in ("none", "kick", "timeout"):
             return value
         return "none"
+
+    @staticmethod
+    def _valid_invite_mode(value: object) -> str:
+        if value in ("log", "block", "whitelist"):
+            return value
+        return "log"
 
     @classmethod
     def _coerce(cls, key: str, value: object) -> object:
@@ -178,6 +194,31 @@ class GuildConfigStore(AtomicJsonStore):
             if value not in ("none", "kick", "timeout"):
                 raise ValueError("La acción anti-raid debe ser none, kick o timeout.")
             return value
+        if key == "autorole_role_id":
+            coerced = cls._valid_id(value)
+            if value is not None and coerced is None:
+                raise ValueError("El campo autorole_role_id debe ser un ID numérico positivo.")
+            return coerced
+        if key == "autorole_enabled":
+            if not isinstance(value, bool):
+                raise ValueError("El campo autorole_enabled debe ser verdadero o falso.")
+            return value
+        if key == "invites_enabled":
+            if not isinstance(value, bool):
+                raise ValueError("El campo invites_enabled debe ser verdadero o falso.")
+            return value
+        if key == "invites_mode":
+            if value not in ("log", "block", "whitelist"):
+                raise ValueError("El modo de invitaciones debe ser log, block o whitelist.")
+            return value
+        if key == "invites_whitelist":
+            if not isinstance(value, (list, tuple)):
+                raise ValueError("La whitelist debe indicarse como una lista.")
+            return tuple(
+                str(code).strip().lower()
+                for code in value
+                if isinstance(code, str) and code.strip()
+            )
         raise ValueError(f"Campo de configuración desconocido: {key}")
 
     def get(self, guild_id: int) -> GuildConfig:

@@ -1,6 +1,6 @@
 # Bot de Discord — Guía del proyecto
 
-Bot de moderación, seguridad y utilidades con `discord.py` (comandos slash).
+Bot de moderación, seguridad, música y utilidades con `discord.py` (comandos slash).
 El token nunca aparece en el código: el proceso solo lee `DISCORD_TOKEN`.
 
 ## Estructura
@@ -15,15 +15,21 @@ bot/
 ├── logging_config.py    # Logs en stdout para Render/Replit
 ├── storage/             # Persistencia JSON aislada por servidor
 │   ├── base.py          # AtomicJsonStore + default_data_dir()
-│   ├── guild_config.py  # GuildConfig y GuildConfigStore
-│   └── warnings.py      # WarningRecord y WarningsStore
+│   ├── guild_config.py  # GuildConfig y GuildConfigStore (config por guild)
+│   ├── warnings.py      # WarningRecord y WarningsStore
+│   ├── reaction_roles.py # ReactionRoleStore (roles por reacción/botón)
+│   └── polls.py         # PollStore (encuestas activas)
 ├── cogs/
+│   ├── autorole.py      # /autorole: rol automático al entrar
 │   ├── embed.py         # /embed (admin)
 │   ├── events.py        # Welcome, Leave, Logs (eventos)
 │   ├── health.py        # /ping
 │   ├── information.py   # /help dinámico, /botinfo, /serverinfo, /userinfo
 │   ├── moderation.py    # warns, kick, ban, mute, clear, timeout, slowmode
-│   ├── security.py      # /security: AutoMod, anti-spam, anti-raid
+│   ├── music.py         # /play, /pause, /resume, /skip, /stop, /queue, etc.
+│   ├── polls.py         # /poll, /poll_close, /poll_results
+│   ├── reaction_roles.py # /roles, /roles_remove, /roles_list (botones)
+│   ├── security.py      # /security: AutoMod, anti-spam, anti-raid, invites
 │   ├── server_config.py # /welcome /leave /logs + grupo /config
 │   └── setup.py         # /setup: estado real del servidor
 └── utils/
@@ -45,6 +51,8 @@ no en variables globales. Esto garantiza aislamiento total entre guilds:
 - Rol de mute (`mute_role_id`).
 - AutoMod: palabras prohibidas, límites de spam, menciones y enlaces.
 - Anti-raid: umbral de entradas, ventana y acción (`none`/`kick`/`timeout`).
+- Autoroles: rol automático y activación por guild.
+- Protección de invitaciones: modo (`log`/`block`/`whitelist`) y lista blanca.
 
 Para configurarlo en Discord: `/setup` (estado) y `/config` (grupo).
 
@@ -54,25 +62,93 @@ Los datos se guardan en `BOT_DATA_DIR` si está definido; si no, en
 `bot/data/` (ignorado por git). Cada archivo JSON usa escritura atómica
 (`os.replace`) y bloqueo por proceso, por lo que es seguro reiniciar el bot.
 
+Archivos de persistencia:
+- `guild_config.json` — Configuración por servidor (canales, roles, automod, etc.)
+- `warnings.json` — Advertencias por usuario/servidor
+- `reaction_roles.json` — Configuración de mensajes con roles por botón
+- `polls.json` — Encuestas activas con votos
+
 > Nota para hosting efímero (Render free, Replit): el disco no es persistente.
 > Para datos duraderos, monta un volumen o apunta `BOT_DATA_DIR` a almacenamiento
 > persistente.
 
 ## Comandos
 
+### Información
 | Comando | Descripción |
 | --- | --- |
 | `/ping` | Latencia del bot |
 | `/help` | Ayuda dinámica con menú de categorías |
-| `/botinfo` `/serverinfo` `/userinfo` | Información |
+| `/botinfo` `/serverinfo` `/userinfo` | Información del bot, servidor y usuarios |
+
+### Administración
+| Comando | Descripción |
+| --- | --- |
 | `/embed` | Enviar un embed personalizado (admin) |
 | `/setup` | Estado real de la configuración del servidor |
 | `/welcome` `/leave` `/logs` | Canales y activación de cada sistema |
 | `/config` | Grupo: `system`, `mute_role`, `welcome_message`, `leave_message`, `clear_channel` |
-| `/warn` `/warnings` `/clearwarnings` | Warns persistentes |
-| `/kick` `/ban` `/unban` `/mute` `/unmute` `/clear` | Moderación |
-| `/timeout` `/untimeout` `/slowmode` | Moderación temporal |
-| `/security` | Grupo: `status`, `automod`, `words`, `spam`, `mentions`, `links`, `anti_raid` |
+
+### Moderación
+| Comando | Descripción |
+| --- | --- |
+| `/warn` `/warnings` `/clearwarnings` | Warns persistentes por usuario |
+| `/kick` `/ban` `/unban` | Expulsar, banear, desbanear |
+| `/mute` `/unmute` | Silenciar con rol configurado |
+| `/clear` | Borrar mensajes del canal |
+| `/timeout` `/untimeout` | Silencio temporal de Discord |
+| `/slowmode` | Modo lento del canal |
+
+### Seguridad
+| Comando | Descripción |
+| --- | --- |
+| `/security status` | Estado de seguridad del servidor |
+| `/security automod` | Activar/desactivar AutoMod |
+| `/security words` | Palabras prohibidas |
+| `/security spam` | Límite de spam |
+| `/security mentions` | Límite de menciones |
+| `/security links` | Bloquear/enlace enlaces |
+| `/security anti_raid` | Detección de entradas masivas |
+| `/security invites enable/disable` | Protección de invitaciones |
+| `/security invites mode` | Modo: `log`, `block`, `whitelist` |
+| `/security invites whitelist` | Gestionar códigos permitidos |
+| `/security invites logs` | Ver invitaciones activas |
+
+### Autoroles
+| Comando | Descripción |
+| --- | --- |
+| `/autorole set <rol>` | Asignar rol automáticamente a nuevos miembros |
+| `/autorole remove` | Desactivar el autorol |
+| `/autorole info` | Ver configuración actual |
+
+### Reaction Roles (botones)
+| Comando | Descripción |
+| --- | --- |
+| `/roles` | Crear mensaje con botones para asignar roles |
+| `/roles_remove` | Eliminar un mensaje de reaction roles |
+| `/roles_list` | Ver todos los reaction roles configurados |
+
+### Música
+| Comando | Descripción |
+| --- | --- |
+| `/play` | Reproducir canción o buscar en YouTube |
+| `/pause` `/resume` | Pausar/reanudar reproducción |
+| `/skip` | Saltar a la siguiente canción |
+| `/stop` | Detener y limpiar cola |
+| `/queue` | Ver la cola de reproducción |
+| `/nowplaying` | Ver la canción actual |
+| `/volume` | Ajustar volumen (0-100) |
+| `/loop` | Activar/desactivar loop |
+| `/shuffle` | Activar/desactivar shuffle |
+| `/remove` | Eliminar canción de la cola |
+| `/clearqueue` | Limpiar toda la cola |
+
+### Encuestas
+| Comando | Descripción |
+| --- | --- |
+| `/poll` | Crear encuesta con botones de votación |
+| `/poll_close` | Cerrar una encuesta activa |
+| `/poll_results` | Ver resultados de una encuesta |
 
 ## Variables de entorno
 
@@ -89,9 +165,18 @@ Los datos se guardan en `BOT_DATA_DIR` si está definido; si no, en
 
 El bot necesita en Discord Developer Portal:
 
-- **Server Members Intent** (welcome/leave).
+- **Server Members Intent** (welcome/leave/autoroles).
 - **Message Content Intent** (AutoMod sobre contenido).
 - **View Audit Log** (identificar kicks y moderadores).
+
+## Dependencias
+
+- `discord.py==2.7.1` — Framework principal
+- `yt-dlp>=2024.1.0` — Extracción de audio para música
+- `PyNaCl>=1.5.0` — Encriptación de voz (requerido por discord.py)
+- `audioop-lts>=1.0.0` — Compatibilidad de audio en Python 3.13+
+
+Para música se requiere **FFmpeg** instalado en el sistema.
 
 ## Ejecución local
 
@@ -120,6 +205,7 @@ anti-raid, carga de cogs y comandos registrados. No requieren conexión real.
 2. Define `DISCORD_TOKEN` como secreto.
 3. Instala dependencias con `requirements.txt`.
 4. Comando de inicio: `python -m bot`.
+5. Para música: instala FFmpeg en el comando de build.
 
 El cliente reconecta automáticamente; además `bot/main.py` reintenta la sesión
 con espera incremental y cierra de forma limpia ante `SIGINT`/`SIGTERM`.

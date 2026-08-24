@@ -1,4 +1,4 @@
-"""Sistemas de seguridad: AutoMod, anti-spam y anti-raid configurables."""
+"""Sistemas de seguridad: AutoMod, anti-spam, anti-raid e invitaciones."""
 
 from __future__ import annotations
 
@@ -13,7 +13,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.storage.guild_config import GuildConfig, GuildConfigStore
-from bot.utils.embeds import ERROR_COLOR, PRIMARY_COLOR, WARNING_COLOR, build_embed
+from bot.utils.embeds import (
+    ERROR_COLOR,
+    PRIMARY_COLOR,
+    WARNING_COLOR,
+    build_embed,
+)
 from bot.utils.logging import is_staff, notify_user, send_log
 from bot.utils.safe import safe_listener
 
@@ -498,6 +503,237 @@ class Security(commands.Cog):
                     "No se pudo aplicar timeout por anti-raid al usuario %s del servidor %s.",
                     member.id,
                     guild.id,
+                )
+
+    # ------------------------------------------------------------------
+    # Protección de invitaciones
+    # ------------------------------------------------------------------
+
+    invites = app_commands.Group(
+        name="invites",
+        description="Gestiona la protección contra invitaciones no autorizadas.",
+        parent=security,
+    )
+
+    @invites.command(name="enable", description="Activa la protección de invitaciones.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def invites_enable(self, interaction: discord.Interaction[Any]) -> None:
+        await self._update_and_reply(
+            interaction,
+            invites_enabled=True,
+            title="Protección de invitaciones activada",
+            description="Se monitorearán las invitaciones creadas en el servidor.",
+        )
+
+    @invites.command(name="disable", description="Desactiva la protección de invitaciones.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def invites_disable(self, interaction: discord.Interaction[Any]) -> None:
+        await self._update_and_reply(
+            interaction,
+            invites_enabled=False,
+            title="Protección de invitaciones desactivada",
+            description="Ya no se monitorean las invitaciones.",
+        )
+
+    @invites.command(
+        name="mode",
+        description="Configura el modo de protección de invitaciones.",
+    )
+    @app_commands.describe(
+        modo="log (registrar), block (bloquear no autorizadas), whitelist (solo códigos permitidos)."
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def invites_mode(
+        self,
+        interaction: discord.Interaction[Any],
+        modo: Literal["log", "block", "whitelist"],
+    ) -> None:
+        descriptions = {
+            "log": "Se registrarán todas las invitaciones en el canal de logs.",
+            "block": "Se eliminarán invitaciones no autorizadas y se alertará al staff.",
+            "whitelist": "Solo se permitirán códigos en la lista blanca.",
+        }
+        await self._update_and_reply(
+            interaction,
+            invites_mode=modo,
+            title=f"Modo de invitaciones: `{modo}`",
+            description=descriptions[modo],
+        )
+
+    @invites.command(
+        name="whitelist",
+        description="Gestiona la lista blanca de códigos de invitación.",
+    )
+    @app_commands.describe(
+        accion="add, remove o list.",
+        codigo="Código de invitación (para add/remove).",
+    )
+    @app_commands.choices(
+        accion=[
+            app_commands.Choice(name="add — Agregar código", value="add"),
+            app_commands.Choice(name="remove — Quitar código", value="remove"),
+            app_commands.Choice(name="list — Ver lista", value="list"),
+        ]
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def invites_whitelist(
+        self,
+        interaction: discord.Interaction[Any],
+        accion: app_commands.Choice[str],
+        codigo: str | None = None,
+    ) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return
+        config = self.store.get(guild.id)
+
+        if accion.value == "list":
+            codes = ", ".join(f"`{c}`" for c in config.invites_whitelist) or "Vacía"
+            embed = self._embed(
+                "Lista blanca de invitaciones",
+                f"Códigos permitidos: {codes}",
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        if codigo is None:
+            await self._send_error(interaction, "Debes indicar un código de invitación.")
+            return
+
+        cleaned = codigo.strip().lower()
+        if accion.value == "add":
+            new_list = list(config.invites_whitelist)
+            if cleaned in new_list:
+                await self._send_error(interaction, f"El código `{cleaned}` ya está en la lista.")
+                return
+            new_list.append(cleaned)
+            await self._update_and_reply(
+                interaction,
+                invites_whitelist=new_list,
+                title="Código agregado",
+                description=f"`{cleaned}` agregado a la lista blanca.",
+            )
+        elif accion.value == "remove":
+            new_list = [c for c in config.invites_whitelist if c != cleaned]
+            if len(new_list) == len(config.invites_whitelist):
+                await self._send_error(interaction, f"El código `{cleaned}` no está en la lista.")
+                return
+            await self._update_and_reply(
+                interaction,
+                invites_whitelist=new_list,
+                title="Código eliminado",
+                description=f"`{cleaned}` eliminado de la lista blanca.",
+            )
+
+    @invites.command(name="logs", description="Muestra las invitaciones activas del servidor.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def invites_logs(self, interaction: discord.Interaction[Any]) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return
+        try:
+            invites = await guild.invites()
+        except discord.Forbidden:
+            await self._send_error(interaction, "No tengo permisos para ver las invitaciones.")
+            return
+
+        if not invites:
+            embed = self._embed("Invitaciones", "No hay invitaciones activas.")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        lines = []
+        for inv in sorted(invites, key=lambda i: i.uses, reverse=True)[:15]:
+            inviter = inv.inviter
+            inviter_text = inviter.display_name if inviter else "Desconocido"
+            uses = f"{inv.uses}/{inv.max_uses}" if inv.max_uses else f"{inv.uses}"
+            lines.append(
+                f"`{inv.code}` — {inviter_text} — "
+                f"{uses} usos — <#{inv.channel.id}>"
+            )
+        embed = self._embed(
+            "Invitaciones activas",
+            "\n".join(lines),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @commands.Cog.listener()
+    @safe_listener
+    async def on_invite_create(self, invite: discord.Invite) -> None:
+        guild = invite.guild
+        if guild is None:
+            return
+        config = self.store.get(guild.id)
+        if not config.invites_enabled:
+            return
+
+        inviter = invite.inviter
+        inviter_text = inviter.mention if inviter else "Desconocido"
+        inviter_id = inviter.id if inviter else 0
+
+        await send_log(
+            self.bot,
+            guild,
+            "Invitación creada",
+            color=WARNING_COLOR,
+            fields=[
+                ("Código", f"`{invite.code}`", True),
+                ("Creada por", inviter_text, True),
+                ("Canal", f"<#{invite.channel.id}>", True),
+                ("Usos", str(invite.uses), True),
+            ],
+        )
+
+        if config.invites_mode == "block":
+            is_authorized = False
+            if inviter and inviter.guild_permissions.manage_guild or invite.code in config.invites_whitelist or inviter and str(inviter_id) in config.invites_whitelist:
+                is_authorized = True
+
+            if not is_authorized:
+                try:
+                    await invite.delete(reason="Invitación no autorizada (modo block)")
+                    await send_log(
+                        self.bot,
+                        guild,
+                        "Invitación eliminada",
+                        color=ERROR_COLOR,
+                        description=(
+                            f"Se eliminó la invitación `{invite.code}` "
+                            f"creada por {inviter_text}."
+                        ),
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.exception(
+                        "No se pudo eliminar la invitación %s en %s.",
+                        invite.code,
+                        guild.id,
+                    )
+
+        elif config.invites_mode == "whitelist":
+            is_authorized = False
+            if inviter and inviter.guild_permissions.manage_guild or invite.code in config.invites_whitelist or inviter and str(inviter_id) in config.invites_whitelist:
+                is_authorized = True
+
+            if not is_authorized:
+                await send_log(
+                    self.bot,
+                    guild,
+                    "Invitación no autorizada detectada",
+                    color=ERROR_COLOR,
+                    description=(
+                        f"La invitación `{invite.code}` de {inviter_text} "
+                        f"no está en la lista blanca."
+                    ),
                 )
 
 
