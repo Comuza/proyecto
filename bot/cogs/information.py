@@ -37,14 +37,33 @@ HELP_CATEGORIES: dict[str, list[str]] = {
     ],
     "Seguridad": ["security"],
     "Configuración": ["setup", "welcome", "leave", "logs", "config"],
+    "Roles": ["autorole", "roles", "roles_remove", "roles_list"],
+    "Música": [
+        "play",
+        "pause",
+        "resume",
+        "skip",
+        "stop",
+        "queue",
+        "nowplaying",
+        "volume",
+        "loop",
+        "shuffle",
+        "remove",
+        "clearqueue",
+    ],
+    "Encuestas": ["poll", "poll_close", "poll_results"],
     "Utilidades": ["embed"],
 }
 
 _CATEGORY_DESCRIPTIONS = {
     "Información": "Datos del bot, del servidor y de los usuarios.",
     "Moderación": "Acciones de moderación y advertencias.",
-    "Seguridad": "AutoMod, anti-spam y anti-raid.",
+    "Seguridad": "AutoMod, anti-spam, anti-raid y protección de invitaciones.",
     "Configuración": "Canales, mensajes y sistemas por servidor.",
+    "Roles": "Autoroles y reaction roles con botones.",
+    "Música": "Reproducción de audio en canales de voz.",
+    "Encuestas": "Encuestas persistentes con votación por botones.",
     "Utilidades": "Herramientas administrativas de contenido.",
 }
 
