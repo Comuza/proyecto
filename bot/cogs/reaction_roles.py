@@ -93,7 +93,7 @@ class ReactionRoles(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.store = ReactionRoleStore()
+        self.store: ReactionRoleStore = bot.reaction_roles
 
     async def cog_load(self) -> None:
         await self._rebuild_views()

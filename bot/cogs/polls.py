@@ -114,7 +114,7 @@ class Polls(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.store = PollStore()
+        self.store: PollStore = bot.polls
 
     async def cog_load(self) -> None:
         self.store.rebuild_message_map()
